@@ -1,0 +1,6 @@
+shots/
+notes/
+__pycache__/
+.DS_Store
+*.pyc
+index.html.tmp

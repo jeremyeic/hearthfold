@@ -1,0 +1,30 @@
+#!/usr/bin/env python3
+"""The Long Lease, by touch: begin, reach a mark, take somebody along, fall short and try again, reload in between, start over; and the best score alone. lease.py [WxH]"""
+import os, sys
+from playwright.sync_api import sync_playwright
+from look import serve, ROOT
+from e2e import NO3D
+w, h = map(int, (sys.argv[1] if len(sys.argv) > 1 else '393x852').split('x')); port = serve(); bad = []
+def check(t, ok, d=''): print(('ok   ' if ok else 'FAIL ') + t + ('' if ok else ' ' + str(d)[:300])); ok or bad.append(t)
+# everything but the last move at once, the last one as a player makes it. Folk first, so that there is somebody to take along
+PLAY = "() => { const D=__HF, G=D.G; let S=E.newGame({gid:G.gid,n:1,x:G.x,keep:G.keep}); G.moves=[]; const next=S => { const L=E.legal(S); return S.ask.k==='turn'&&L.includes('pe')&&!S.P.A.done.some(z => z.c[0]!=='z'&&C[z.c].k==='f'&&!(S.P.A.kept||[]).includes(z.c))?'pe':S.ask.k==='folk'?L.find(c => c!=='n'&&!(S.P.A.kept||[]).includes(c.slice(1,3)))||L[0]:L.includes('n')?'n':L[(S.v*31+7)%L.length]; }; for(;;){ const c=next(S), T=E.apply(S,c); if(T.over){ D.openGame(G.gid); setTimeout(() => D.act(c),60); return S.P.A.done.length; } G.moves.push(c); S=T; } }"
+with sync_playwright() as p:
+    b = p.chromium.launch(channel='chrome', headless=True); c = b.new_context(viewport={'width': w, 'height': h}, reduced_motion='reduce'); c.add_init_script(NO3D); pg = c.new_page(); pg.on('pageerror', lambda e: bad.append('PAGE ERROR ' + str(e)[:300])); pg.on('dialog', lambda d: d.accept())
+    ev = pg.evaluate; tap = lambda q: (pg.locator(q).first.click(), pg.wait_for_timeout(80)); shot = lambda n: pg.screenshot(path=os.path.join(ROOT, 'shots', f'lease-{n}.png'))
+    def load(): pg.goto(f'http://127.0.0.1:{port}/index.html'); pg.wait_for_timeout(400); ev("() => { __HF.prefs.fast=true; }")
+    load(); tap('[data-act=n][data-n="1"]'); ev("() => { __HF.ui.x=2; }"); tap('[data-act=lease]'); shot('page'); tap('.sheet [data-act=leasego]'); check('begins at the first croft, alone, with cards', ev("() => __HF.G.lease===0&&__HF.S.n===1&&__HF.S.x===2&&__HF.S.P.A.folk.length===6"), ev("() => [__HF.G.lease,__HF.S.x]"))
+    ev("() => __HF.DO.ledger()"); check('the ledger names the mark', str(ev("() => __HF.MARKS[0]")) in pg.inner_text('.sheet .box')); ev("() => { __HF.DO.close(); __HF.MARKS[0]=-9999; }"); ev(PLAY); pg.wait_for_selector('.s-over [data-act=leasego]', timeout=20000); shot('won'); g1 = ev("() => __HF.G.gid")
+    tap('.s-over [data-act=close]'); tap('[data-act=scores]'); check('looking around, the scores come back', pg.locator('.s-over [data-act=leasego]').count() == 1)
+    tap('.s-over .stack.two [data-act=home]'); tap('[data-act=n][data-n="1"]'); tap('[data-act=lease]'); check('at home the lease knows it was won', 'On to' in pg.inner_text('.sheet [data-act=leasego]'), pg.inner_text('.sheet')[-120:]); tap('.sheet [data-act=leasego]'); pg.wait_for_timeout(300); check('and leads back to its end, nothing lost', ev("id => __HF.G.gid===id&&__HF.lease.at===0", g1) and pg.locator('.s-over [data-act=leasego]').count() == 1)
+    load(); check('also after a reload', ev("() => { if(!__HF.ui.home) __HF.goHome(); __HF.MARKS[0]=-9999; return __HF.lease.at===0; }")); tap('[data-act=n][data-n="1"]'); tap('[data-act=lease]'); tap('.sheet [data-act=leasego]'); pg.wait_for_timeout(300); check('the way on is there', pg.locator('.s-over [data-act=leasego]').count() == 1)
+    cards = pg.locator('.s-over [data-act=along]'); check('somebody can come along', cards.count() > 0); who = cards.first.get_attribute('data-c'); tap('.s-over [data-act=along]'); check('a touch only chooses', ev("() => __HF.lease.at") == 0 and pg.locator('.s-over .cf.sel, .s-over .sel').count() > 0); tap('.s-over [data-act=leasego]')
+    check('the second croft, with them', ev("id => __HF.G.lease===1&&__HF.S.P.A.folk.includes(id)&&__HF.S.P.A.folk.length===7&&__HF.S.P.A.kept[0]===id", who), ev("() => [__HF.G.lease,__HF.S.P.A.folk,__HF.lease]"))
+    check('they ask for no meal', ev("id => { const S=JSON.parse(JSON.stringify(__HF.S)); return !E.cardCost(S,'A',id,0,1).m&&E.cardCost(S,'A',S.P.A.folk.find(c => c!==id),0,1).m===1; }", who)); g2 = ev("() => __HF.G.gid"); load(); check('still there after a reload', ev("() => __HF.lease.at===1&&__HF.lease.kept.length===1")); ev("() => { if(!__HF.ui.home) __HF.goHome(); }"); tap('[data-act=n][data-n="1"]'); tap('[data-act=lease]'); tap('.sheet [data-act=leasego]'); check('carries on with the same croft', ev("() => __HF.G.gid") == g2 and ev("id => __HF.S.P.A.kept[0]===id", who))
+    ev("() => { __HF.MARKS[1]=999; }"); ev(PLAY); pg.wait_for_selector('.s-over [data-act=leasego]', timeout=20000); shot('short'); check('falling short says by how much', 'short' in pg.inner_text('.s-over')); tap('.s-over [data-act=leasego]'); check('the same croft again, in a new valley', ev("id => __HF.G.lease===1&&__HF.G.gid!==id&&__HF.lease.at===1&&__HF.lease.kept.length===1", g2))
+    ev("() => { __HF.MARKS.forEach((_,i,a) => { a[i]=-9999; }); }")
+    for i in range(1, 7):
+        ev(PLAY); pg.wait_for_selector('.s-over [data-act=leasego]', timeout=20000)
+        if i < 6: pg.locator('.s-over [data-act=along]').count() and tap('.s-over [data-act=along]'); tap('.s-over [data-act=leasego]')
+    shot('end'); check('all seven crofts', 'yours for good' in pg.inner_text('.s-over'), pg.inner_text('.s-over')[:200]); check('nobody comes along twice', ev("() => new Set(__HF.G.keep).size===__HF.G.keep.length&&__HF.S.P.A.done.length===new Set(__HF.S.P.A.done.map(z => z.c)).size")); tap('.s-over [data-act=leasego]'); check('begins again from the first', ev("() => __HF.G.lease===0&&!__HF.S.P.A.kept"))
+    ev("() => __HF.goHome()"); tap('[data-act=n][data-n="1"]'); tap('[data-act=start]'); ev(PLAY); pg.wait_for_selector('.s-over table', timeout=20000); check('a year alone keeps its best score', 'first finished year' in pg.inner_text('.s-over') and len(ev("() => Object.keys(__HF.solo)")) == 2, ev("() => __HF.solo")); b.close()
+print('FAILED' if bad else 'all passed'); [print('  ', x) for x in bad]; sys.exit(1 if bad else 0)
