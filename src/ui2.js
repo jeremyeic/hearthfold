@@ -27,7 +27,7 @@ const placeN = id => PLACES.by[id]?PLACES.by[id].name:'the valley', thing = c =>
 const FROM = {reap:'from the fields',cook:'from the fire',join:'from a neighbour',bog:'from the bog',wild:'from the clearing',order:'for an order',market:'at the market',craft:'at the bench'};
 function said(f,st=V){
   const w=f.w?nm(f.w):'', v=x => w+' '+vb(f.w,x); switch(f.k){
-    case 'moon': return `Moon ${f.m}.${f.open.length?` ${f.open.map(placeN).join(' and ')} ${f.open.length>1?'open':'opens'}.`:''}${f.wx?' '+WEATHER.find(z => z.id===f.wx).name+'.':''}`;
+    case 'moon': return `Moon ${f.m}.${f.open.length?` ${f.open.map(placeN).join(' and ')} ${f.open.length>1?'open':'opens'}.`:''}${f.wx?' '+wxName(f.wx,E.chapter(f.m))+'.':''}`;
     case 'go': return `${v('go')} to ${placeN(f.to).replace(/^The /,'the ')}`; case 'get': return `${v('get')} ${many(f.g)}${FROM[f.from]?' '+FROM[f.from]:C[f.from]?', thanks to '+thing(f.from):''}`; case 'plough': return `${v('break')} new ground`;
     case 'sow': return `${v('sow')} ${many({o:f.o.length,r:f.r.length})}`; case 'wall': return `${v('build')} ${sN(E.bits(f.h)+E.bits(f.v),'piece')} of wall`; case 'room': return `${v('add')} ${sN(f.p.length,'room')}`; case 'byre': return `${v('build')} ${f.p.length>1?f.p.length+' byres':'a byre'}`;
     case 'renew': return `${whose(f.w)} cottage is ${MATN[f.mat]} now`; case 'grow': return f.help?`Somebody comes to help at ${whose(f.w).replace(/^Your$/,'your')} croft`:`A child is born at ${whose(f.w).replace(/^Your$/,'your')} cottage`; case 'card': return `${v('play')} ${thing(f.c)}`; case 'work': return `${v('build')} the ${thing(f.c).replace(/^The /,'')}`;

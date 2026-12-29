@@ -121,6 +121,9 @@ is('three fuel, two as cob, one as stone, whatever the size',[0,1,2].map(m => E.
     for(let j=0;j<12;j++){ const h={}, kinds=E.BEASTS.filter(() => d(3)>0); let left=j<3?d(room+4):Math.max(1,room-3+d(6)); kinds.forEach((k,t) => { const m=t===kinds.length-1?left:d(left+1); h[k]=m; left-=m; }); const want=!!E.house(S,'A',h), got=fits(h); seen[want?'yes':'no']++; if(want!==got&&!wrong) wrong=[i,JSON.stringify(h),want,got]; } }
   is('room for a herd: the quick answer is that of house()',wrong,null); is('with enough of both answers, pens, byres, springs and cards',[seen.yes>1000,seen.no>1000,seen.pens>200,seen.byres>200,seen.spring>20,seen.cards>50],[true,true,true,true,true,true]); if(ARGS&&ARGS[0]==='-v') print(JSON.stringify(seen));
 }
+{ // weather comes in any order, so its name follows the time of year
+  const at=m => WEATHER.map(z => wxName(z.id,E.chapter(m))), odd={0:['Heatwave','Long daylight'],1:['Snow'],2:['Snow','Hard frost','Thawing wind'],3:['Long daylight'],4:['Heatwave','Warm wind','Long daylight','Hail']}; let bad=[]; for(let m=1;m<=12;m++){ const L=at(m); if(L.length!==12||L.some(z => !z)||new Set(L).size!==12) bad.push(m); for(const o of odd[E.chapter(m)]) if(L.includes(o)) bad.push([m,o]); } is('every weather has a name that suits its moon',bad,[]);
+}
 { // the wire
   const G={gid:'abc12',n:4,x:1|4|128,hostSeat:'A',names:{A:'Ann'},bots:{C:2},moves:['pg'],nonce:'q1z'}; const N=P.parse(P.msgN(G)); is('an invite says it all',[N.n,N.x,N.hostSeat,N.name],[4,133,'A','Ann']); is('a move line',P.parse(P.msgM(G,0,'k')).code,'pg'); is('a newer set waits',P.parse('Nabc12z200AAnn').newer,true);
   const G2={gid:'undo1',n:2,x:64,moves:['pg','u','ph']}, st=P.replay(G2), a=P.replay({...G2,moves:['ph']}); is('undo leaves no trace',P.stateHash(st[st.length-1]),P.stateHash(a[a.length-1]));

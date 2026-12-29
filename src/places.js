@@ -115,17 +115,19 @@ const GOODSOLD = 'wlhsor';                                  // what the pedlar d
 
 // The Weathervane: one a moon, the next one always known.
 // more: extra goods at places with this tag, for whoever comes first this moon. sown: fields sown this moon hold more. need: meals to pay for going there.
+// Each comes once in twelve moons, in any order. alt: another name for the parts of the year (E.chapter) in which the first would sound odd. What it does stays the same.
 const WEATHER = [
   {id:'a', name:'Fair', is:'fair',          say:'Nothing out of the ordinary.'},
   {id:'b', name:'Steady rain', is:'wet',   sown:1},
   {id:'c', name:'Gale', is:'wind',          more:{wood:{w:1}}},
   {id:'d', name:'Drizzle', is:'wet',       more:{clay:{l:1}}},
   {id:'e', name:'Mist', is:'wet',          more:{tarn:{m:2}}},
-  {id:'f', name:'Warm wind', is:'wind',     more:{moor:{h:1}}},
-  {id:'g', name:'Hard frost', is:'cold',    need:{common:1}},
-  {id:'h', name:'Snow', is:'cold',          need:{wood:1}},
+  {id:'f', name:'Warm wind', alt:['Thawing wind',[4]], is:'wind',     more:{moor:{h:1}}},
+  {id:'g', name:'Hard frost', alt:['Cold snap',[2]], is:'cold',    need:{common:1}},
+  {id:'h', name:'Snow', alt:['Hail',[1,2]], is:'cold',          need:{wood:1}},
   {id:'i', name:'Clear night', is:'fair',   more:{bell:{m:2}}},
   {id:'j', name:'Thunder', is:'wet',       need:{moor:1,tarn:1}},
-  {id:'k', name:'Long daylight', is:'fair', more:{jobs:{m:1},lane:{m:1}}},
-  {id:'l', name:'Heatwave', is:'fair',      more:{loft:{o:1}}},
+  {id:'k', name:'Long daylight', alt:['Clear days',[0,3,4]], is:'fair', more:{jobs:{m:1},lane:{m:1}}},
+  {id:'l', name:'Heatwave', alt:['Bright sun',[0,4]], is:'fair',      more:{loft:{o:1}}},
 ];
+const wxName = (id,chapter) => { const z=WEATHER.find(y => y.id===id); return !z?'':z.alt&&z.alt[1].includes(chapter)?z.alt[0]:z.name; };
