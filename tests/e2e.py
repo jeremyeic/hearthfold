@@ -165,6 +165,48 @@ def t_appname(b):
     a.p.evaluate("() => { window.__appPlayer={name:'Rosa'}; dispatchEvent(new Event('appplayer')); }"); check('a game already begun keeps its names', a.ev('X.G.names.A') == 'Ottilie'); a.ev('X.goHome()'); check('and the home screen has the new one', box() == 'Rosa')
     again('李'); check('a name with no letter this game can use changes nothing', box() == 'Rosa' and say() == [], [box(), say()])
 
+def t_report(b):
+    # "Report a problem": from home and the menu, kept while there is no relay, and handed over in the app
+    import json, re
+    shots = os.environ.get('SHOTS'); RELAY.reports.clear(); RELAY.report_status = 0
+    a = Dev(b, 'Ann'); sh = a.p.locator('#report-sheet'); q = lambda: json.loads(a.p.evaluate("() => localStorage['report.queue.v1']||'[]'"))
+    def got(n, t=12):
+        e = time.time() + t
+        while time.time() < e and len(RELAY.reports) < n: a.p.wait_for_timeout(100)
+        return len(RELAY.reports) == n
+    def send(text): sh.locator('textarea').fill(text); sh.locator('.go').click()
+    def says(w): a.p.wait_for_function("w => { const h=document.querySelector('#report-sheet'); return h&&h.shadowRoot.querySelector('.say').textContent.includes(w); }", arg=w, timeout=9000)
+    gone = lambda: a.p.wait_for_function("() => !document.querySelector('#report-sheet')", timeout=6000)
+    def menu(): a.tap('[data-act=menu]'); a.tap('.sheet [data-act=report]'); sh.locator('textarea').wait_for()
+    a.p.fill('#myname', 'Ann'); a.tap('#home [data-act=report]'); sh.locator('textarea').wait_for(); check('the home screen opens the report', sh.locator('h2').inner_text() == 'Report a problem' and sh.locator('.go').is_disabled() and a.p.input_value('#myname') == 'Ann')
+    if shots: a.p.wait_for_timeout(300); a.p.screenshot(path=f'{shots}/hearthfold-home.png')
+    send('The home screen looks odd'); ok = got(1); r = RELAY.reports[0] if ok else {}; build = a.p.evaluate("() => document.querySelector('meta[name=build]').content")
+    check('it arrives with the words and the build', ok and [r.get(k) for k in ('game', 'where', 'text', 'build')] == ['hearthfold', 'web', 'The home screen looks odd', build], r and [r.get(k) for k in ('game', 'where', 'text', 'build')]); check('and says it was the home screen', ok and r['state']['home'] is True and r['state']['game'] is None); gone()
+    a.tap('[data-act=start]'); a.wait('X.S&&!X.playing'); play([a], 'X.G.moves.length>6'); a.wait('!X.playing&&X.canAct()'); now = lambda: a.ev("JSON.stringify([X.G.moves,X.ui.sheet,X.ui.pre,X.ui.view])"); was = now()
+    menu(); check('from the menu: the menu closes and the report opens', sh.count() == 1 and a.ev('!X.ui.sheet'))
+    if shots: a.p.wait_for_timeout(300); a.p.screenshot(path=f'{shots}/hearthfold-menu.png')
+    a.p.keyboard.press('Escape'); check('Escape closes it', sh.count() == 0); menu(); sh.locator('.no').click(); check('so does Cancel', sh.count() == 0)
+    menu(); sh.locator('textarea').click()
+    for k in ('t', 'a', 'k', 'e', 'Space', 'Enter', '1', 'Backspace', 'ArrowLeft', 'u'): a.p.keyboard.press(k)
+    check('what is typed stays in the report', sh.locator('textarea').input_value() == 'take u\n', repr(sh.locator('textarea').input_value())); a.p.keyboard.press('Escape'); check('and the game is as it was', now() == was)
+    a.p.evaluate("() => { const g=window.__HF.G; g.nonce='seat-secret'; g.alertIds={B:'alert-secret'}; g.roster.B={nonce:'other-seat-secret'}; }"); menu(); send('A move went wrong'); ok = got(2); st = (RELAY.reports[1]['state'] if ok else None) or {}; g = st.get('game') or {}
+    check('the game goes with it, move for move', ok and st['home'] is False and g['gid'] == a.ev('X.G.gid') and g['moves'] == a.ev('X.G.moves') and st['at']['hash'] == a.ev('X.P.stateHash(X.S)') and RELAY.reports[1]['name'] == 'Ann', st.get('at')); gone(); check('and nothing that could claim a seat or send an alert', ok and '-secret' not in json.dumps(RELAY.reports[1]), json.dumps(st)[:300]); a.p.evaluate("() => { const g=window.__HF.G; delete g.nonce; delete g.alertIds; delete g.roster.B; }")
+    a.p.evaluate("g => { window.__again=(() => { const X=window.__HF; let s=X.P.fresh(g); for(const m of g.moves) s=X.P.step(s,m); return X.P.stateHash(s[s.length-1]); })(); }", g); check('and plays again to the same place from the report alone', a.p.evaluate('() => window.__again') == st['at']['hash'])
+    menu(); sh.locator('input.st').uncheck(); send('No game please'); check('unticked, no game goes', got(3) and RELAY.reports[2].get('state') is None); gone(); n0 = len(ERRS)
+    a.p.evaluate("() => { setTimeout(() => { throw new Error('boom in a test'); }); }"); a.p.wait_for_timeout(300); menu(); send('After an error'); check('a recent error goes with it', got(4) and any('boom in a test' in e for e in RELAY.reports[3]['errors'])); gone()
+    RELAY.report_status = 404; menu(); send('An old relay'); says('Kept on this device'); check('a relay that can’t take it yet: kept, not called sent', len(q()) == 1); gone()
+    RELAY.report_status = 400; menu(); send('Not a report'); says('refused'); check('refused: dropped, and it says so', q() == []); gone(); RELAY.report_status = 0
+    RELAY.go_down(); menu(); send('While offline'); says('Kept on this device'); check('without internet it is kept', len(q()) == 1 and len(RELAY.reports) == 4); gone(); RELAY.come_up()
+    a.p.close(); a.open(); check('and goes by itself later', got(5) and RELAY.reports[4]['text'] == 'While offline' and a.wait("!localStorage['report.queue.v1']")); del ERRS[n0:]; sh = a.p.locator('#report-sheet')
+    a.ev("X.DO.learn()"); a.p.locator('[data-act=lesson]').first.click(); a.wait('X.G&&X.G.lesson'); a.p.wait_for_timeout(600); a.ev('X.DO.menu()'); a.tap('.sheet [data-act=report]'); check('a lesson’s menu has it too', sh.count() == 1); a.p.keyboard.press('Escape')
+    c = Dev(b, 'App'); c.ctx.add_init_script("window.__told=[]; window.webkit={messageHandlers:{app:{postMessage:m=>window.__told.push(m)}}};"); c.p.close(); c.open(); c.tap('#home [data-act=report]'); c.p.wait_for_function("() => window.__told.some(m => m.op==='snap')", timeout=4000)
+    c.p.evaluate("() => window.__reportSnapped('data:image/jpeg;base64,/9j/4AAQ')"); sh = c.p.locator('#report-sheet'); sh.locator('input.sh').wait_for(); check('in the app: a picture of the screen, no file to pick', sh.locator('input[type=file]').count() == 0)
+    send('From the app'); c.p.wait_for_function("() => window.__told.some(m => m.op==='report')", timeout=4000); m = c.p.evaluate("() => window.__told.find(m => m.op==='report')"); check('the app is handed it', [m['shot'], m['report']['game'], m['report']['where'], m['report']['text']] == [True, 'hearthfold', 'app', 'From the app'], m); c.p.evaluate('() => window.__reportDone({sent:true})')
+    c.p.wait_for_function("() => { const h=document.querySelector('#report-sheet'); return h&&/Sent/.test(h.shadowRoot.querySelector('.say').textContent); }", timeout=4000); check('and nothing went to the relay from the page', len(RELAY.reports) == 5); c.p.close()
+    # a real online game, reported by the guest: its record goes, its seat codes don't
+    h, a = Dev(b, 'Bo'), Dev(b, 'Cy'); code = h.host('Bo'); a.join('Cy', code); a.wait('X.S&&X.G.mySeat'); settle(h, a); sh = a.p.locator('#report-sheet'); had = 'nonce' in a.p.evaluate('() => JSON.stringify(window.__HF.G)'); menu(); send('Online'); ok = got(6); st = json.dumps(RELAY.reports[5]['state']) if ok else ''
+    check('an online game is reported without its seat codes', ok and had and code in st and 'nonce' not in st and 'alertId' not in st, [had, st[:200]])
+
 if __name__ == '__main__':
     want = sys.argv[1:]
     with sync_playwright() as p:

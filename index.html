@@ -11,7 +11,7 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Hearthfold">
-<meta name="build" content="20261229-1958-5acd085a">
+<meta name="build" content="20261229-2214-f4929023">
 <link rel="manifest" href="manifest.webmanifest">
 <link rel="icon" href="icon-192.png">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
@@ -1796,6 +1796,198 @@ const SYNC = (() => {
 })();
 /*@@SYNC-END@@*/
 /*@@NET-END@@*/
+/*@@REPORT-BEGIN@@*/
+// Report a problem: the sheet behind "Report a problem" in every game's menus (games-ios docs/LAYOUT.md section 7).
+// Master copy: games-ios/report/report.js, copied into each game between its REPORT-BEGIN and REPORT-END markers by
+// games-ios/tools/report_copy.py (--check). It needs nothing from the game to load, and runs in no ?applist / ?appdelete page.
+//   REPORT.setup({game, state, name, build})  once, early. game: the app's id for the game ('saltmarket', 'eaves', ...);
+//       state(): what someone fixing it needs to see the problem happen: the open game's record (options, seats, names,
+//       moves or log), the prefs, which screen or sheet is open; null at home. name(): the player's own name, if known.
+//       build: optional (the page's version is found by itself: <meta name=build>, or sw.js; in the app also the copied commit).
+//   REPORT.open()  shows the sheet. Close the game's own menu first: in the app the picture is of the screen behind it.
+// Websites: a report waits in localStorage ('report.queue.v1') until the relay has it, and goes again on load and when
+// the device is back online. App: it goes to the app (op 'report'), which adds the picture and its own details and keeps
+// it until it is sent. Errors are noted from the moment this block runs (the last 30), for the report.
+const REPORT = (() => {
+  const RELAY = (typeof self !== 'undefined' && self.__RELAY) || 'https://game-relay.jeremyeichhorn.workers.dev';
+  const QK = 'report.queue.v1', MAXQ = 6, MAXSHOT = 600000, MAXSTATE = 280000;
+  // Never in a report, at any depth of state(): what lets a device claim a seat or send the players alerts.
+  const SECRET = new Set(['nonce', 'nonces', 'alertIds', 'alertId', 'alertTopic', 'pushToken', 'deviceToken']);
+  const cfg = { game: '', build: '', state: null, name: null }, errs = [];
+  const hidden = /[?&](applist|appdelete)=/.test(location.search);
+  const app = () => { try { return (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.app) || null; } catch (_) { return null; } };
+  const str = v => { try { return v && v.stack ? String(v.stack) : typeof v === 'object' ? JSON.stringify(v) : String(v); } catch (_) { return String(v); } };
+  const note = (kind, m) => { errs.push(new Date().toISOString().slice(11, 19) + ' ' + kind + ': ' + String(m).slice(0, 560)); if (errs.length > 30) errs.shift(); };
+  addEventListener('error', e => {
+    if (e.target && e.target !== window && e.target.tagName) return note('load', e.target.tagName.toLowerCase() + ' ' + (e.target.src || e.target.href || ''));
+    note('error', (e.message || 'error') + (e.filename ? ' @' + e.filename.split('/').pop() + ':' + e.lineno + ':' + e.colno : '') + (e.error && e.error.stack ? ' | ' + String(e.error.stack).split('\n').slice(0, 4).join(' | ') : ''));
+  }, true);
+  addEventListener('unhandledrejection', e => note('promise', str(e.reason)));
+  for (const k of ['error', 'warn']) {
+    const f = console[k];
+    console[k] = function (...a) { try { note('console.' + k, a.map(str).join(' ')); } catch (_) {} return f.apply(this, a); };
+  }
+
+  let ver = null;
+  const version = async () => {
+    if (cfg.build) return cfg.build;
+    if (ver !== null) return ver;
+    const m = document.querySelector('meta[name=build]');
+    ver = m && !/@@/.test(m.content) ? m.content : '';
+    if (!ver) try { const c = /CACHE\s*=\s*'([^']+)'/.exec(await (await fetch('sw.js', { cache: 'no-store' })).text()); if (c) ver = c[1]; } catch (_) {}
+    const c = document.querySelector('meta[name=app-copy]'); if (c) ver = (ver ? ver + ' ' : '') + 'app copy ' + c.content;
+    return ver;
+  };
+  const device = () => ({ w: innerWidth, h: innerHeight, dpr: devicePixelRatio, screen: [screen.width, screen.height], ua: navigator.userAgent, lang: navigator.language,
+    online: navigator.onLine, standalone: !!(navigator.standalone || (window.matchMedia && matchMedia('(display-mode: standalone)').matches)),
+    corner: window.__sbox || null, audio: window.__appAudio || null, body: document.body ? String(document.body.className).slice(0, 200) : '', time: new Date().toString() });
+  const stateNow = () => {
+    if (!cfg.state) return null;
+    try { const s = JSON.stringify(cfg.state(), (k, v) => SECRET.has(k) ? undefined : v); return s === undefined ? null : s.length > MAXSTATE ? { cut: s.length, start: s.slice(0, MAXSTATE) } : JSON.parse(s); }
+    catch (e) { return { error: str(e).slice(0, 400) }; }
+  };
+  const nameNow = () => { try { return String((cfg.name && cfg.name()) || (window.__appPlayer && window.__appPlayer.name) || '').slice(0, 24); } catch (_) { return ''; } };
+
+  // ---- the websites' queue ----
+  const load = () => { try { const q = JSON.parse(localStorage.getItem(QK) || '[]'); return Array.isArray(q) ? q : []; } catch (_) { return []; } };
+  const save = q => {
+    for (;;) {
+      try { if (q.length) localStorage.setItem(QK, JSON.stringify(q)); else localStorage.removeItem(QK); return true; }
+      catch (_) { const i = q.findIndex(r => r.shot); if (i < 0) return false; q[i].shot = ''; q[i].text += ' [the picture was too big to keep on this device]'; }
+    }
+  };
+  // Only a 2xx means the relay has it. A 400 (not a report) or a 413 with no picture left never will be: dropped.
+  // Anything else (no internet, a refusal from an older relay, too many, a fault) keeps it for the next try.
+  const took = new Set(), refused = new Set();
+  let running = null;
+  async function sendAll() {
+    for (;;) {
+      const q = load().filter(r => !(r.at < Date.now() - 30 * 86400e3)); if (!q.length) { save(q); break; }
+      let res; try { res = await fetch(RELAY + '/report', { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(q[0]) }); } catch (_) { break; }
+      if (res.status === 413 && q[0].shot) { q[0].shot = ''; q[0].text += ' [the picture was too big to send]'; save(q); continue; }
+      if (res.ok) took.add(q[0].qid); else if (res.status === 400 || res.status === 413) refused.add(q[0].qid); else break;
+      q.shift(); save(q);
+    }
+  }
+  function flush() {
+    if (hidden || app()) return Promise.resolve();
+    if (!running) running = sendAll().finally(() => { running = null; });
+    return running;
+  }
+  if (!hidden) { addEventListener('online', () => flush()); setTimeout(flush, 4000); }
+
+  // ---- a picture the player picks (websites) ----
+  const shrink = file => new Promise(res => {
+    const u = URL.createObjectURL(file), im = new Image();
+    im.onload = () => {
+      let k = Math.min(1, 1280 / Math.max(im.naturalWidth, im.naturalHeight)), q = 0.72, d = '';
+      for (let i = 0; i < 6; i++) {
+        const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(im.naturalWidth * k)); c.height = Math.max(1, Math.round(im.naturalHeight * k));
+        c.getContext('2d').drawImage(im, 0, 0, c.width, c.height); d = c.toDataURL('image/jpeg', q);
+        if (d.length <= MAXSHOT) break;
+        k *= 0.8; q = Math.max(0.45, q - 0.08);
+      }
+      URL.revokeObjectURL(u); res(d.length <= MAXSHOT ? d : '');
+    };
+    im.onerror = () => { URL.revokeObjectURL(u); res(''); };
+    im.src = u;
+  });
+
+  // ---- the sheet ----
+  let host = null;
+  const CSS = `:host{all:initial}*{box-sizing:border-box}
+.dim{position:fixed;inset:0;display:flex;justify-content:center;align-items:flex-start;overflow:auto;pointer-events:auto;
+ padding:max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right), calc(var(--sbox-r, 0px) + 8px)) max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left), calc(var(--sbox-l, 0px) + 8px));
+ font:16px/1.35 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;color:#f1efe8;-webkit-text-size-adjust:100%}
+.card{width:100%;max-width:520px;background:#1f2329;border:1px solid #ffffff1f;border-radius:18px;padding:16px 16px 14px;box-shadow:0 12px 40px #000a;pointer-events:auto}
+.top{display:flex;align-items:center;gap:8px;margin:-4px -4px 10px}.top h2{flex:1;margin:0;text-align:center;font-size:18px;font-weight:700;line-height:1.2}.top button{min-width:84px;padding:6px 12px}p{margin:0 0 10px;color:#c5c9cf;font-size:14.5px}
+textarea{width:100%;min-height:118px;resize:vertical;border-radius:12px;border:1px solid #ffffff2e;background:#12151a;color:#f6f4ee;font:inherit;padding:10px 12px;outline:none}
+textarea:focus{border-color:#7fb0ff}
+label{display:flex;gap:10px;align-items:flex-start;margin:10px 0 0;font-size:15px;cursor:pointer}label small{display:block;color:#9aa1aa;font-size:13px}
+input[type=checkbox]{width:22px;height:22px;margin:0;flex:none;accent-color:#5b9cff}
+.pic{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin-top:12px}.pic img{max-width:84px;max-height:84px;border-radius:8px;border:1px solid #ffffff2e}.pic button{min-height:44px;padding:6px 14px;font-size:15px;font-weight:500}
+button{font:inherit;font-weight:600;border-radius:12px;border:1px solid #ffffff2e;background:#2c323b;color:#f1efe8;min-height:46px;padding:8px 16px;cursor:pointer}
+button.main{background:#4b8df8;border-color:#7fb0ff;color:#fff}button:disabled{opacity:.5}
+.dim.short{padding-top:8px;padding-bottom:8px}.dim.short .intro{display:none}.dim.short textarea{min-height:76px}.dim.short .card{padding-top:12px}
+.say{min-height:20px;margin-top:10px;font-size:14px;color:#b8e3b0}.say:empty{min-height:0;margin:0}.say.no{color:#ffc29a}`;
+  const esc = e => { if (e.key === 'Escape' && host) { e.stopPropagation(); e.preventDefault(); close(); } };
+  // with the on-screen keyboard up, the sheet keeps to the part of the screen still showing, and grows shorter
+  const fit = () => {
+    const vv = window.visualViewport, d = host && host.shadowRoot && host.shadowRoot.querySelector('.dim'); if (!vv || !d) return;
+    const kb = innerHeight - vv.height > 80;
+    d.style.top = kb ? vv.offsetTop + 'px' : ''; d.style.height = kb ? vv.height + 'px' : ''; d.style.bottom = kb ? 'auto' : '';
+    d.classList.toggle('short', kb || innerHeight < 560);
+  };
+  const vvOn = on => { const vv = window.visualViewport; if (!vv) return; for (const t of ['resize', 'scroll']) vv[on ? 'addEventListener' : 'removeEventListener'](t, fit); };
+  const close = () => { if (host) { host.remove(); host = null; removeEventListener('keydown', esc, true); vvOn(false); } };
+
+  async function open(opts = {}) {
+    if (hidden || host) return;
+    const a = app();
+    host = document.createElement('div'); host.id = 'report-sheet';
+    host.style.cssText = 'position:fixed;inset:0;z-index:2147483000;pointer-events:none;background:rgba(0,0,0,.6)';
+    // what happens in the sheet stays in the sheet: the game's own keys and touches don't see it
+    for (const t of ['keydown', 'keyup', 'keypress', 'touchstart', 'touchmove', 'touchend', 'pointerdown', 'pointermove', 'pointerup', 'mousedown', 'mouseup', 'click', 'wheel', 'contextmenu'])
+      host.addEventListener(t, e => e.stopPropagation());
+    let thumb = null;
+    if (a) {   // the app takes the picture before the sheet is drawn
+      await new Promise(r => setTimeout(r, opts.wait == null ? 320 : opts.wait));
+      thumb = await new Promise(res => { const t = setTimeout(() => res(null), 2000); window.__reportSnapped = d => { clearTimeout(t); res(d || null); }; try { a.postMessage({ op: 'snap' }); } catch (_) { clearTimeout(t); res(null); } });
+    }
+    if (!host) return;
+    const root = host.attachShadow({ mode: 'open' });
+    root.innerHTML = `<style>${CSS}</style><div class="dim"><div class="card" role="dialog" aria-label="Report a problem">
+<div class="top"><button class="no" type="button">Cancel</button><h2>Report a problem</h2><button class="main go" type="button" disabled>Send</button></div>
+<p class="intro">Say what happened, and what you expected to happen. It goes to the people making these games.</p>
+<textarea maxlength="4000" placeholder="What went wrong?"></textarea>
+${cfg.state ? '<label><input type="checkbox" class="st" checked><span>Include this game<small>Its moves, names and settings</small></span></label>' : ''}
+${a ? (thumb ? `<label class="pic"><input type="checkbox" class="sh" checked><img alt="" src="${thumb}"><span>Include this picture of the screen</span></label>` : '')
+    : '<div class="pic"><button class="add" type="button">Add a screenshot…</button><img alt="" hidden><button class="rm" type="button" hidden>Remove</button><input type="file" accept="image/*" hidden></div>'}
+<div class="say" aria-live="polite"></div></div></div>`;
+    document.body.appendChild(host); vvOn(true); fit();
+    const $ = s => root.querySelector(s), ta = $('textarea'), go = $('.go'), say = $('.say');
+    let pic = '';
+    const ready = () => { go.disabled = !(ta.value.trim() || pic); };
+    ta.addEventListener('input', ready);
+    $('.no').addEventListener('click', close);
+    addEventListener('keydown', esc, true);
+    if (!a) {
+      const f = $('input[type=file]'), im = $('.pic img'), rm = $('.rm'), add = $('.add');
+      add.addEventListener('click', () => f.click());
+      f.addEventListener('change', async () => {
+        if (!f.files[0]) return;
+        add.disabled = true; pic = await shrink(f.files[0]); add.disabled = false; f.value = '';
+        im.hidden = rm.hidden = !pic; if (pic) im.src = pic; add.textContent = pic ? 'Change' : 'That picture could not be read: another…'; ready();
+      });
+      rm.addEventListener('click', () => { pic = ''; im.hidden = rm.hidden = true; add.textContent = 'Add a screenshot…'; ready(); });
+    }
+    go.addEventListener('click', async () => {
+      go.disabled = true; say.className = 'say'; say.textContent = 'Sending…';
+      const st = $('.st'), r = { v: 1, game: cfg.game, build: await version(), where: a ? 'app' : 'web', name: nameNow(), text: ta.value.trim(),
+        device: device(), state: st && !st.checked ? null : stateNow(), errors: errs.slice(), url: location.href.split('#')[0].slice(0, 400), shot: '' };
+      let sent = false;
+      if (a) {
+        const sh = $('.sh');
+        sent = await new Promise(res => { const t = setTimeout(() => res(false), 8000); window.__reportDone = o => { clearTimeout(t); res(o && o.sent === true ? true : o && o.refused ? null : false); }; try { a.postMessage({ op: 'report', report: r, shot: !!(sh && sh.checked) }); } catch (_) { clearTimeout(t); res(false); } });
+      } else {
+        r.shot = pic; r.qid = Math.random().toString(36).slice(2, 10); r.at = Date.now();
+        const q = load(); q.push(r); while (q.length > MAXQ) q.shift();
+        if (!save(q)) { say.className = 'say no'; say.textContent = 'This device has no room to keep it. Try again without the picture.'; go.disabled = false; return; }
+        await flush(); if (load().some(x => x.qid === r.qid)) await flush();     // a send already under way may have missed it
+        sent = took.has(r.qid) ? true : refused.has(r.qid) ? null : false;
+      }
+      say.className = sent ? 'say' : 'say no';
+      say.textContent = sent ? 'Sent. Thank you!' : sent === null ? 'It couldn’t be sent: the report was refused.' : 'Kept on this device: it goes as soon as there is internet.';
+      setTimeout(close, sent ? 1400 : 2600);
+    });
+    ready();
+    setTimeout(() => { try { ta.focus({ preventScroll: true }); } catch (_) {} }, 60);
+  }
+
+  return { setup: o => { Object.assign(cfg, o || {}); }, open, close, flush, errors: () => errs.slice(), isOpen: () => !!host };
+})();
+window.REPORT = REPORT;
+/*@@REPORT-END@@*/
 /*@@UI-BEGIN@@*/
 // ===== AI: the computer players and the advice. Needs places.js, cards.js and engine.js. =====
 // It knows only what its own seat may know (AI.view) and learns what a move does by asking the engine (E.apply), so there is no second
@@ -4483,6 +4675,8 @@ function hap(kind){ if(!prefs.haptic) return; try{ if(NEAR.on){ window.webkit.me
 // S is the real state, always up to date. V is what the screen shows: it follows S as each move is played out.
 let games = LS.get('games',{})||{}, G=null, S=null, V=null, stack=[], applied=0, myName=LS.get('name','');
 // Pocket Table keeps one name for all its games. When it has one, it is this game's own name too, cut like the name box cuts it. False when there is none, or nothing of it can be used here.
+// "Report a problem" (the shared REPORT block): what it sends of the game, and only what this device keeps anyway
+REPORT.setup({game:'hearthfold',name:() => myName,state:() => ({home:!!ui.home,game:G||null,at:S?{v:S.v,moon:S.moon,cur:S.cur,ask:S.ask||null,over:!!S.over,hash:P.stateHash(S)}:null,screen:{sheet:ui.sheet||null,view:ui.view||null,look:ui.look||null,pre:ui.pre||null,over:!!ui.over,playing:!!playing,valley:!!ui.w3on},prefs,lease:LS.get('lease',null),saved:Object.values(games).slice(0,40).map(g => ({gid:g.gid,n:g.n,x:g.x,role:g.role,moves:(g.moves||[]).length,done:!!g.done,lesson:g.lesson||undefined}))})});
 const appName = () => P.cleanName((window.__appPlayer||{}).name), takeName = () => { const n=appName(); if(!n) return false; myName=n; LS.set('name',n); return true; }; takeName();
 const ui = {home:true,sheet:null,pre:null,at:0,plan:null,look:null,follow:null,view:'valley',open:-1,toastQ:[],over:false,overSeen:null,cap:'',n:prefs.n,x:prefs.x,via:prefs.via,invite:null,jcode:'',nearBox:false,asTable:false,quietUntil:0,quietCap:0};
 const isSmall = st => !!st&&!!(st.x&E.X.SMALL);
@@ -4790,8 +4984,8 @@ const LINEN={fields:'Fields',penned:'Plots in pens',oats:'Oats',roots:'Roots',ge
 const scoreT=st => { const L=seats().map(w => [w,E.score(st,w)]); if(st.over) L.sort((a,b) => b[1].total-a[1].total); return `<div class="tw"><table><tr><th></th>${L.map(([w]) => `<th style="--h:${HUE[w]}">${nm(w)}</th>`).join('')}</tr>${PARTS.filter(([k]) => L.some(([,o]) => o[k]!=null&&(o[k]||!['orders','cold','debt'].includes(k)))).map(([k,t]) => `<tr><td>${typeof t==='function'?t(st):t}</td>${L.map(([,o]) => `<td>${o[k]||0}</td>`).join('')}</tr>`).join('')}<tr class="tot"><td>Total</td>${L.map(([,o]) => `<td>${o.total}</td>`).join('')}</tr></table></div>`; };
 const handS=w => { const q=V.P[w], own=sees(w); if(isSmall(V)) return `<h2>Barns</h2><p class="sub">Built at Barn Raising. Each can be built once.</p>${V.works.length?`<h4>Still to build</h4><div class="cards wrap">${V.works.map(i => workH(i,E.has(q,W[i].cost)?'can':'','wpage')).join('')}</div>`:''}${seats().map(s => V.P[s].works.length?`<h4>On ${nm(s)==='You'?'your':whose(s)} croft</h4><div class="cards wrap">${V.P[s].works.map(i => workH(i,'','wpage')).join('')}</div>`:'').join('')}`; return `<h2>${w===me()?'Your cards':whose(w)+' cards'}</h2>${own?`${q.folk.length?`<h4>Folk in hand</h4><p class="sub">Asked at the Lane. The first one is free, then 1 meal each.</p><div class="cards wrap">${q.folk.map(c => cardH(c,E.canPlay(V,w,c,E.fee(V,w,0,1))?'can':'','cpage')).join('')}</div>`:''}${q.fits.length?`<h4>Fittings in hand</h4><p class="sub">Played at the Smithy, at Odd Jobs, and wherever a place says so.</p><div class="cards wrap">${q.fits.map(c => cardH(c,E.canPlay(V,w,c,0)?'can':'','cpage')).join('')}</div>`:''}${q.folk.length+q.fits.length?'':'<p>No cards in hand.</p>'}`:`<p>${q.folk.length+q.fits.length} in hand, face down.</p>`}<h4>On the croft</h4><div class="cards wrap">${q.works.map(i => workH(i,'','wpage')).join('')}${q.done.map(z => cardH(z.c,'','cpage')).join('')||(q.works.length?'':'<p>Nothing yet.</p>')}</div><h4>Works still to be had</h4><div class="cards wrap">${V.works.map(i => workH(i,E.workPay(V,w,i).length?'can':'','wpage')).join('')}</div>`; };
 const SHEET={
-  menu:() => { if(G.lesson) return `<h2>${lessonOf().title}</h2><div class="stack">${btn('lagain','Start this lesson again')}${btn('learn','All lessons')}</div><div class="stack two">${btn('guide','How to play')}${btn('settings','Settings')}</div><div class="stack">${btn('home','Home','','main')}</div>`; const l=[]; if(isNet()){ l.push(btn('link','Connection','Code '+G.gid)); if(!isTable()) l.push(oneHere()?btn('manydev','Back to several devices','','main'):btn('onedev',G.oneSeat?'Take over every seat here':'Play every seat here','The other devices watch')); } else l.push(btn('link','Play on several devices'),btn('names','Names'));
-    return `<h2>Hearthfold</h2>${V.over?`<div class="stack">${btn('scores','The scores','','main')}</div>`:''}${isNet()?`<p>${isTable()?'This device is the table.':`You are ${nm(G.mySeat)}.`}</p>`:''}<div class="stack">${l.join('')}</div><div class="stack two">${btn('guide','How to play')}${btn('settings','Settings')}</div><div class="stack two">${btn('log','What happened')}${isSmall(V)?'':btn('all','Every card')}</div>${isTable()?'':`<div class="stack">${btn('askagain','New game, same players')}</div>`}<div class="stack">${btn('home','Home',full?'Not saved: this device is full':'Your game is saved',V.over?'':'main')}</div>`; },
+  menu:() => { if(G.lesson) return `<h2>${lessonOf().title}</h2><div class="stack">${btn('lagain','Start this lesson again')}${btn('learn','All lessons')}</div><div class="stack two">${btn('guide','How to play')}${btn('settings','Settings')}</div><div class="stack">${btn('report','Report a problem')}${btn('home','Home','','main')}</div>`; const l=[]; if(isNet()){ l.push(btn('link','Connection','Code '+G.gid)); if(!isTable()) l.push(oneHere()?btn('manydev','Back to several devices','','main'):btn('onedev',G.oneSeat?'Take over every seat here':'Play every seat here','The other devices watch')); } else l.push(btn('link','Play on several devices'),btn('names','Names'));
+    return `<h2>Hearthfold</h2>${V.over?`<div class="stack">${btn('scores','The scores','','main')}</div>`:''}${isNet()?`<p>${isTable()?'This device is the table.':`You are ${nm(G.mySeat)}.`}</p>`:''}<div class="stack">${l.join('')}</div><div class="stack two">${btn('guide','How to play')}${btn('settings','Settings')}</div><div class="stack two">${btn('log','What happened')}${isSmall(V)?'':btn('all','Every card')}</div>${isTable()?'':`<div class="stack">${btn('askagain','New game, same players')}</div>`}<div class="stack">${btn('report','Report a problem')}${btn('home','Home',full?'Not saved: this device is full':'Your game is saved',V.over?'':'main')}</div>`; },
   year:() => { const wx=V.wind; return `<h2>The year</h2><div class="yearp">${Array.from({length:E.moonsOf(V)},(_,i) => `<i class="${i+1<V.moon?'past':i+1===V.moon?'now':''} ${E.nightsOf(V).includes(i+1)?'nt':''}">${i+1}</i>`).join('')}</div><p>${isSmall(V)?'Eight moons, two people each and a third from moon 4, and nobody to feed. At the end of every moon, two beasts of a kind have one young if there’s room for it. After the last moon comes the Show.':'The marked moons end with a hearth-night: you reap, everybody eats 2 meals each, and beasts have young.'}</p>${wx?`<div class="box now"><b>${wxName(wx[0],E.chapter(V.moon))||'Calm'}</b> ${wxSay(wx[0])}</div>${V.moon<E.moonsOf(V)?`<div class="box"><small>Next moon</small><b>${wxName(wx[1],E.chapter(V.moon+1))}</b> ${wxSay(wx[1])}</div>`:''}`:''}${V.market?marketHTML(null):''}`; },
   ledger:() => { const w=looking(), o=E.score(V,w), low=Math.min(...Object.values(o.lines)); return `<h2>${w===me()?'Your ledger':whose(w)+' ledger'}</h2><div class="led">${E.linesOf(V).map(k => { const n=E.count(V,w,k), s=o.lines[k], nx=E.ledgerOf(V)[k][s]; return `<div class="ll ${s===low?'low':''}"><b>${LINEN[k]}</b><span class="sts" aria-label="${sN(s,'star')}">${[0,1,2,3].map(i => `<i class="${i<s?'f':''}">${ic('star')}</i>`).join('')}</span><small>${n}${nx?`, next star at ${nx}`:', full'}</small></div>`; }).join('')}</div><p>${isSmall(V)?'Your weakest kind counts three times more, so keep some of each. At the Show, each kind you have more of than your neighbour is worth '+E.ROSETTE+'.':'Your weakest line counts twice more, so a croft with some of everything does best.'}</p>${seats().length>1?`<div class="seg wrap">${seats().map(s => `<button data-act="look" data-s="${s}" data-stay="1" class="${s===w?'on':''}">${nm(s)}</button>`).join('')}</div>`:''}${markOf(G)!=null?`<div class="box now">${CROFTS[G.lease]} asks for <b>${markOf(G)} points</b>.</div>`:''}<h3>Points so far</h3>${scoreT(V)}`; },
   hand:() => handS(looking()), place:s => { const p=PLACES.by[s.id], A=V.at[s.id], why=s.why; return `<h2>${p.name}</h2><p>${placeSay(s.id,V)}</p>${A&&A.who.length?`<p>${A.who.map(nm).join(' and ')} ${A.who.length>1?'are':'is'} there this moon.</p>`:''}${why?`<div class="box now">${why}</div>`:''}${prefs.explain?`<div class="guide">${deep('placePage',s.id,V)}</div>`:''}`; },
@@ -4812,7 +5006,7 @@ function homeHTML(){ const list=Object.values(games).filter(g => !g.lesson).sort
   ${[...Array(n)].map((_,i) => { const k=i===0?'me':pk[i]||(here?'1':'p'); return i?`<button class="who" data-act="kind" data-j="${i}" style="--h:${HUE[E.SEATS[i]]}"><b>${k==='p'?here?'Someone here':'Someone else':BN[i-1]}</b><small>${k==='p'?here?'Shares this device':'Joins on their own device':`Computer, ${lv(+k)[0].toLowerCase()}`}</small></button>`:`<div class="who" style="--h:${HUE.A}"><input id="myname" maxlength="8" value="${esc(myName)}" placeholder="Your name" autocomplete="off" aria-label="Your name"></div>`; }).join('')}
   ${sf?`<h3 class="gap">Options</h3><div class="set"><span>More Barns<small>Another set of buildings</small></span>${sw(prefs.barns,'barns','More Barns')}</div>`:`<h3 class="gap">Options</h3><div class="set"><span>Folk and fittings<small>A hand of cards that suggests a plan. Leave it out for your first game</small></span>${sw(!first,'xp','Folk and fittings','data-b="64"')}</div>${first||n<2?'':`<div class="set"><span>Pick and pass<small>Choose your first cards one by one, and pass the rest on</small></span>${sw(ui.x&128,'xp','Pick and pass','data-b="128"')}</div>`}<h3 class="gap">Expansions</h3>${XP.map(([b,t,s]) => b===32&&n<2?'':`<div class="set"><span>${t}<small>${s}</small></span>${sw(ui.x&b,'xp',t,`data-b="${b}"`)}</div>`).join('')}`}${!sf&&n===1?`<div class="stack">${btn('lease','The Long Lease',leaseOn()?`Croft ${lease.at+1} of ${MARKS.length}: ${CROFTS[lease.at]}, mark ${MARKS[lease.at]}`:'Seven crofts in a row, each asking for more')}</div>`:''}<div class="stack">${btn('start',here?'Begin':'Start and invite','',cur?'':'main')}</div></div>
   <div class="pan"><h3>Join a game</h3><div class="row1"><input id="jcode" maxlength="5" autocapitalize="off" autocomplete="off" spellcheck="false" placeholder="Code, e.g. k3x9q" aria-label="Game code" value="${esc(ui.jcode||'')}">${btn('joingo','Join')}</div><div class="set"><span>Be the table<small>Shows the valley for everybody, never a hand</small></span>${sw(ui.asTable,'astable','Be the table')}</div>${SND.available()?`<div class="stack">${btn('joinsnd','Listen for a game by sound')}</div>`:''}${NEAR.on?`${btn('joinnear',ui.nearBox?'Stop looking':'Find games nearby')}${ui.nearBox?`<div id="nearlist">${nearListHTML()}</div>`:''}`:''}</div>
-  <div class="stack two">${btn('guide','How to play')}${btn('all','Every card')}</div></div>`; }
+  <div class="stack two">${btn('guide','How to play')}${btn('all','Every card')}</div><div class="stack">${btn('report','Report a problem')}</div></div>`; }
 
 // ---------- saved games ----------
 // When the device is out of room, the oldest finished games go first. If that isn't enough the player is told, once
@@ -4827,7 +5021,7 @@ function goHome(){ tok++; Q.length=0; playing=false; clearTimeout(botT); if(botO
 
 // ---------- everything you can tap ----------
 const goTo=(id) => { const L=legalNow(), c=['p'+id,'P'+id].find(z => L.includes(z)); if(c) return preview(c); const A=V.at[id], a=ASKING(), why=!a||a.k!=='turn'?'':deep('why',S,'p'+id)||(A&&A.who.length?`${A.who.map(nm).join(' and ')} got there first.`:'There is nothing you could do there now.'); openSheet({k:'place',id,why}); };
-const DO=Object.assign({},PLAN_DO,{ menu:() => openSheet({k:'menu'}),settings:() => openSheet({k:'settings'}),year:() => openSheet({k:'year'}),ledger:() => openSheet({k:'ledger'}),hand:() => openSheet({k:'hand'}),close:closeSheet,home:() => goHome(),start:() => startGame(),gopen:d => openGame(d.g),
+const DO=Object.assign({},PLAN_DO,{ menu:() => openSheet({k:'menu'}),settings:() => openSheet({k:'settings'}),year:() => openSheet({k:'year'}),ledger:() => openSheet({k:'ledger'}),hand:() => openSheet({k:'hand'}),close:closeSheet,home:() => goHome(),report:() => { if(ui.sheet) closeSheet(); REPORT.open(); },start:() => startGame(),gopen:d => openGame(d.g),
   gdel:d => { const g=games[d.g]; if(g) ask('Delete this game?',`${E.SEATS.slice(0,g.n).map(s => esc(g.names[s])).join(', ')}. It goes from this device only.`,'Delete',() => { forget(d.g); render(); }); },
   n:d => { readName(); ui.n=prefs.n=+d.n; savePrefs(); snd('tap'); render(); },mode:d => { readName(); prefs.smallFold=!!+d.v; savePrefs(); snd('tap'); render(); },barns:() => { readName(); prefs.barns=!prefs.barns; savePrefs(); snd('tap'); render(); },xp:d => { readName(); ui.x^=+d.b; prefs.x=ui.x; savePrefs(); snd('tap'); render(); },kind:d => { readName(); const h=ui.via==='here', m=h?prefs.seats:prefs.nseats, o=['0','1','2','p'], k=m[d.j]||(h?'1':'p'); m[d.j]=o[(o.indexOf(k)+1)%4]; savePrefs(); snd('tap'); render(); },
   scores:() => { ui.sheet=null; ui.over=true; snd('page'); renderLayer(); }, pref:d => { prefs[d.p]=!prefs[d.p]; savePrefs(); if(d.p==='simple'&&WD&&ui.w3){ WD.pause(prefs.simple); if(!ui.home&&V&&!prefs.simple) resetWorld(); last.deck=last.board=null; } setSwitches(); render(); },mine:() => { ui.open=V.cur; ui.look=null; ui.lastMe=V.cur; snd('tap'); render(); },

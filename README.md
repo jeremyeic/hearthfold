@@ -32,6 +32,7 @@ at the end where the bigger herd of each kind takes the rosette. More Barns adds
 - Computer players in three levels, which only know what a player in their seat would know.
 - One device passed around, several devices online with a code, nearby in the Pocket Table app, by sound for two, and a spare device as the table
   that never shows a hand. Turn alerts, rematch, and it works without internet.
+- “Report a problem” in the menu and on the home screen sends what you write, and the game if you leave that ticked, to the makers.
 - Seven short lessons on a real croft, a guide that follows the options you chose, and a page for every card.
 - Every touch first shows what it would do, and only its button does it. Undo takes back your own steps until something hidden
   comes to light or your turn ends. A light bulb offers up to three ideas with their reasons, and leaves the doing to you.
@@ -56,4 +57,4 @@ Tests: `python3 tests/jsc.py tests/rules_test.js` and its neighbours `words_test
 `cards_test.js` run in macOS’s own `jsc`. `tests/e2e.py` plays on several devices at once, `tests/hand.py` plays whole games by
 touch, `tests/lease.py` and `tests/ideas.py` do the same for those two, `tests/sizes.py` looks at every screen size and `tests/plates.py`
 at the labels in the valley.
-NET, NEAR and SYNC are shared with the other games: change their masters, not this copy.
+NET, NEAR, SYNC and REPORT are shared with the other games: change their masters, not this copy.
